@@ -1,0 +1,62 @@
+---
+# Task 1: Create our self-signed issuer
+# (This does not create a certificate yet; it only creates the issuer)
+- name: "CA | 1. Create issuer 'cluster-ca-selfsigned'"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: cert-manager.io/v1
+      kind: ClusterIssuer
+      metadata:
+        name: cluster-ca-selfsigned
+      spec:
+        selfSigned: {}
+
+# Task 2: CREATE OUR ROOT CERTIFICATE (the missing piece)
+# We ask the issuer (Task 1) to create a certificate
+# and store it in a Secret named 'cluster-root-ca-secret'
+- name: "CA | 2. Create Root Certificate (and its secret)"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: cert-manager.io/v1
+      kind: Certificate
+      metadata:
+        name: cluster-root-ca
+        # We place it in the 'cert-manager' namespace for safety
+        namespace: cert-manager
+      spec:
+        # This will become our CA Secret
+        secretName: cluster-root-ca-secret
+        isCA: true
+        commonName: "cluster-root-ca"
+        issuerRef:
+          # It is signed by the issuer created in Task 1
+          name: cluster-ca-selfsigned
+          kind: ClusterIssuer
+
+# Task 3: (verification) Wait for the 'cluster-root-ca-secret' to be ready
+- name: "CA | 3. Wait for the CA secret to be ready"
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    namespace: cert-manager
+    name: cluster-root-ca-secret # <-- we are waiting for the correct secret
+  register: ca_secret
+  until: "ca_secret.resources | length > 0 and ca_secret.resources[0].data['tls.crt'] is defined"
+  retries: 15
+  delay: 5
+
+# Task 4: Create the final issuer that uses our CA
+- name: "CA | 4. Create the issuer 'cluster-internal-issuer'"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: cert-manager.io/v1
+      kind: ClusterIssuer
+      metadata:
+        name: cluster-internal-issuer
+      spec:
+        ca:
+          # It uses the Secret verified in step 3
+          secretName: cluster-root-ca-secret
